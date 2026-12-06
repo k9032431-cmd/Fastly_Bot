@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, LinkPreviewOptions
+from aiogram.types import BotCommand
 
 from . import config, fastly
 from .db import DB
@@ -24,7 +24,7 @@ async def main() -> None:
         await db.add_user(admin_id)
 
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(
-        parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True)))
+        parse_mode="HTML", link_preview_is_disabled=True))
     dp = Dispatcher(storage=MemoryStorage(), db=db, cfg=cfg)
 
     access = common.Access()
