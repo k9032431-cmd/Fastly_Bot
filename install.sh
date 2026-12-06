@@ -13,6 +13,7 @@ BRANCH="${BRANCH:-main}"
 DIR="${DIR:-/opt/fastly-bot}"
 SERVICE="fastly-bot"
 RUN_USER="fastlybot"
+UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
 
 c()    { printf '\033[%sm%s\033[0m' "$1" "$2"; }
 step() { echo; echo "$(c '1;36' '›') $(c 1 "$*")"; }
@@ -100,7 +101,7 @@ chmod 600 "$ENV_FILE"
 
 # ---------------------------------------------------------------- systemd
 step "Служба $SERVICE"
-cat > "/etc/systemd/system/$SERVICE.service" <<EOF
+cat > "$UNIT_DIR/$SERVICE.service" <<EOF
 [Unit]
 Description=Fastly CDN Telegram bot
 After=network-online.target
