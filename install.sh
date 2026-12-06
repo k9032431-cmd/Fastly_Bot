@@ -53,12 +53,12 @@ ok "python $(python3 -c 'import platform; print(platform.python_version())'), gi
 # ---------------------------------------------------------------- код
 step "Код бота → $DIR"
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" fetch -q --depth 1 origin "$BRANCH"
-  git -C "$DIR" reset -q --hard FETCH_HEAD
-  ok "обновлён до $(git -C "$DIR" rev-parse --short HEAD)"
+  git -c safe.directory="$DIR" -C "$DIR" fetch -q --depth 1 origin "$BRANCH"
+  git -c safe.directory="$DIR" -C "$DIR" reset -q --hard FETCH_HEAD
+  ok "обновлён до $(git -c safe.directory="$DIR" -C "$DIR" rev-parse --short HEAD)"
 else
   git clone -q --depth 1 -b "$BRANCH" "$REPO" "$DIR"
-  ok "загружен $(git -C "$DIR" rev-parse --short HEAD)"
+  ok "загружен $(git -c safe.directory="$DIR" -C "$DIR" rev-parse --short HEAD)"
 fi
 
 # ---------------------------------------------------------------- venv
