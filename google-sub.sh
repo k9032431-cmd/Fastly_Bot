@@ -16,7 +16,8 @@
 #   pg-gdrive sync          — синхронизировать сейчас
 #   pg-gdrive link USER     — показать ссылку пользователя
 #   pg-gdrive links         — все ссылки
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "  \033[31m✕\033[0m Ошибка (строка $LINENO): $BASH_COMMAND" >&2' ERR
 
 DIR=/opt/pg-gdrive
 CFG="$DIR/config.json"
@@ -339,7 +340,7 @@ main() {
     "$GCLOUD_DIR/install.sh" --quiet --usage-reporting=false --path-update=false >/dev/null 2>&1 || true
     ln -sf "$GCLOUD_DIR/bin/gcloud" /usr/local/bin/gcloud
   fi
-  ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1)"
+  ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1 || true)"
   if [ -z "$ACCOUNT" ] || [ -n "${RELOGIN:-}" ]; then
     echo "  $(c 2 'Откройте ссылку на телефоне/ПК, войдите в Google, разрешите доступ (в т.ч. к Google Диску)')"
     echo "  $(c 2 'и вставьте код сюда. Если Google пишет «приложение заблокировано» — просто нажмите Enter.')"
@@ -347,7 +348,7 @@ main() {
       warn "вход с доступом к Drive не удался — войдём без него, Drive подключим отдельно"
       gcloud auth login --no-launch-browser --brief < /dev/tty || die "Вход в Google не выполнен"
     fi
-    ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' | head -1)"
+    ACCOUNT="$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null | head -1 || true)"
   fi
   [ -n "$ACCOUNT" ] || die "Вход в Google не выполнен"
   ok "аккаунт $ACCOUNT"
@@ -356,7 +357,7 @@ main() {
   step "Проект и API-ключ"
   GCP_PROJECT="${GCP_PROJECT:-$(cfg_get project)}"
   if [ -z "$GCP_PROJECT" ]; then
-    GCP_PROJECT="pg-sub-$(tr -dc a-z0-9 </dev/urandom | head -c 6)"
+    GCP_PROJECT="pg-sub-$(printf '%04x%04x' $RANDOM $RANDOM)"
     gcloud projects create "$GCP_PROJECT" --name="PasarGuard subs" --quiet >/dev/null
     ok "создан проект $GCP_PROJECT"
   fi
@@ -367,8 +368,8 @@ main() {
   API_KEY="${API_KEY:-$(cfg_get api_key)}"
   if [ -z "$API_KEY" ]; then
     kname="$(gcloud services api-keys create --project "$GCP_PROJECT" --display-name=pg-sub \
-              --api-target=service=drive.googleapis.com --format='value(response.name)' 2>/dev/null | tail -1)"
-    [ -n "$kname" ] || kname="$(gcloud services api-keys list --project "$GCP_PROJECT" --filter='displayName=pg-sub' --format='value(name)' | head -1)"
+              --api-target=service=drive.googleapis.com --format='value(response.name)' 2>/dev/null | tail -1 || true)"
+    [ -n "$kname" ] || kname="$(gcloud services api-keys list --project "$GCP_PROJECT" --filter='displayName=pg-sub' --format='value(name)' 2>/dev/null | head -1 || true)"
     [ -n "$kname" ] || die "Не удалось создать API-ключ"
     API_KEY="$(gcloud services api-keys get-key-string "$kname" --format='value(keyString)')"
   fi
@@ -383,7 +384,7 @@ main() {
   if [ -z "$PANEL_URL" ]; then
     port=8000 scheme=http
     if [ -f /opt/pasarguard/.env ]; then
-      p="$(grep -E '^\s*UVICORN_PORT\s*=' /opt/pasarguard/.env | tail -1 | cut -d= -f2 | tr -d ' "'\''')"
+      p="$(grep -E '^\s*UVICORN_PORT\s*=' /opt/pasarguard/.env | tail -1 | cut -d= -f2 | tr -d ' "'\''' || true)"
       [ -n "$p" ] && port="$p"
       grep -qE '^\s*UVICORN_SSL_CERTFILE\s*=\s*\S' /opt/pasarguard/.env && scheme=https
     fi
