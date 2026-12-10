@@ -54,7 +54,8 @@ cat > "$DIR/sync.py" <<'PYEOF'
 #!/usr/bin/env python3
 """PasarGuard → Google Drive: зеркалирует подписки пользователей в файлы на Drive."""
 import base64, binascii, fcntl, hashlib, json, os, re, ssl, subprocess, sys, time
-import urllib.error, urllib.parse, urllib.request
+import threading, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 DIR = os.path.dirname(os.path.realpath(__file__))
 CFG_PATH, STATE_PATH, LINKS_PATH = (os.path.join(DIR, n) for n in ("config.json", "state.json", "links.txt"))
@@ -70,9 +71,13 @@ def load_state():
     except (OSError, ValueError):
         return {"folder": None, "users": {}}
 
+_state_lock = threading.RLock()
 def save_state(st):
-    tmp = STATE_PATH + ".tmp"
-    json.dump(st, open(tmp, "w"), indent=1); os.replace(tmp, STATE_PATH)
+    with _state_lock:
+        tmp = STATE_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, STATE_PATH)
 
 def http(method, url, data=None, headers=None, ctx=None, timeout=60):
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
@@ -81,7 +86,12 @@ def http(method, url, data=None, headers=None, ctx=None, timeout=60):
 
 # ---------------------------------------------------------------- Google
 _tok = {"v": None, "t": 0}
+_tok_lock = threading.Lock()
 def g_token():
+    with _tok_lock:
+        return _g_token()
+
+def _g_token():
     if _tok["v"] and time.time() - _tok["t"] < 1800:
         return _tok["v"]
     if cfg.get("refresh_token"):
@@ -104,11 +114,21 @@ def g(method, url, body=None, raw=None, ctype=None):
         data = json.dumps(body).encode(); h["Content-Type"] = "application/json"
     elif raw is not None:
         data = raw; h["Content-Type"] = ctype
-    try:
-        _, _, out = http(method, url, data, h)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Drive {method} {url.split('?')[0]}: {e.code} {e.read().decode(errors='replace')[:300]}")
-    return json.loads(out) if out else None
+    for attempt in range(6):
+        try:
+            _, _, out = http(method, url, data, h)
+            return json.loads(out) if out else None
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode(errors="replace")[:300]
+            limited = e.code in (429, 500, 502, 503, 504) or (e.code == 403 and "ateLimit" in msg)
+            if limited and attempt < 5:
+                time.sleep(2 ** attempt + os.urandom(1)[0] / 255)  # Google просит притормозить
+                continue
+            raise RuntimeError(f"Drive {method} {url.split('?')[0]}: {e.code} {msg}")
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < 5:
+                time.sleep(2 ** attempt); continue
+            raise RuntimeError(f"Drive {method}: {e}")
 
 def multipart(meta, content):
     b = "pgb" + os.urandom(8).hex()
@@ -145,11 +165,13 @@ def link(fid):
 
 # ---------------------------------------------------------------- PasarGuard
 _ptok = {"v": None}
+_ptok_lock = threading.RLock()
 def p(method, path, body=None, form=None):
     for attempt in (0, 1):
-        if not _ptok["v"] and form is None:
-            _ptok["v"] = p("POST", "/api/admin/token", form={"username": cfg["panel_user"],
-                                                            "password": cfg["panel_pass"]})["access_token"]
+        with _ptok_lock:
+            if not _ptok["v"] and form is None:
+                _ptok["v"] = p("POST", "/api/admin/token", form={"username": cfg["panel_user"],
+                                                                "password": cfg["panel_pass"]})["access_token"]
         h = {"Accept": "application/json"}
         data = None
         if form is not None:
@@ -189,7 +211,9 @@ def sub_content(user):
     head = [f"#{k}: {hdr[k]}" for k in ("profile-title", "profile-update-interval", "subscription-userinfo",
                                         "support-url", "announce", "profile-web-page-url") if hdr.get(k)]
     links = [l for l in text.splitlines() if l and not l.startswith("#")]
-    return ("\n".join(head + links) + "\n").encode()
+    # хэш только по конфигам: трафик в заголовке меняется постоянно, его обновляем раз в refresh_min
+    key = hashlib.sha256("\n".join(links).encode()).hexdigest()
+    return ("\n".join(head + links) + "\n").encode(), key
 
 def set_note(user, url):
     note = user.get("note") or ""
@@ -202,35 +226,54 @@ def set_note(user, url):
     p("PUT", f"/api/user/{urllib.parse.quote(user['username'])}", {"note": new})
 
 # ---------------------------------------------------------------- команды
-def sync(verbose=False):
+def sync():
     st = load_state()
     folder = drive_folder(st)
     users = panel_users()
-    seen, created, updated, errors = set(), 0, 0, 0
-    for u in users:
-        uid = str(u["id"]); seen.add(uid)
+    refresh = cfg.get("refresh_min", 30) * 60
+    stats = {"created": 0, "updated": 0, "errors": 0, "done": 0}
+    lock = _state_lock
+    t0 = time.time()
+
+    def one(u):
+        uid = str(u["id"])
         rec = st["users"].get(uid)
         try:
-            content = sub_content(u)
-            h = hashlib.sha256(content).hexdigest()
+            content, h = sub_content(u)
+            kind = None
             if not rec:
-                rec = {"file": drive_create(f"{u['username']}.txt", content, folder), "hash": h}
-                st["users"][uid] = rec; created += 1
-            elif rec["hash"] != h:
+                rec = {"file": drive_create(f"{u['username']}.txt", content, folder), "hash": h, "at": time.time()}
+                kind = "created"
+            elif rec.get("hash") != h or time.time() - rec.get("at", 0) > refresh:
                 try:
                     drive_update(rec["file"], content)
                 except RuntimeError as e:
                     if " 404 " not in str(e):
                         raise
                     rec["file"] = drive_create(f"{u['username']}.txt", content, folder)
-                rec["hash"] = h; updated += 1
+                rec["hash"], rec["at"] = h, time.time()
+                kind = "updated"
             rec["username"] = u["username"]
-            save_state(st)
+            with lock:
+                st["users"][uid] = rec
+                if kind:
+                    stats[kind] += 1
+                    save_state(st)
             if cfg.get("write_note", True):
                 set_note(u, link(rec["file"]))
         except Exception as e:  # один пользователь не должен ломать остальных
-            errors += 1
-            print(f"{u.get('username')}: {e}", file=sys.stderr)
+            with lock:
+                stats["errors"] += 1
+            print(f"  {u.get('username')}: {e}", file=sys.stderr, flush=True)
+        with lock:
+            stats["done"] += 1
+            if stats["done"] % 50 == 0 and sys.stdout.isatty():
+                print(f"  {stats['done']}/{len(users)} · {int(time.time() - t0)} с", flush=True)
+
+    with ThreadPoolExecutor(max_workers=cfg.get("workers", 6)) as ex:
+        list(ex.map(one, users))
+
+    seen = {str(u["id"]) for u in users}
     for uid in [k for k in st["users"] if k not in seen]:
         try:
             drive_delete(st["users"][uid]["file"])
@@ -241,8 +284,9 @@ def sync(verbose=False):
     with open(LINKS_PATH, "w") as f:
         for r in sorted(st["users"].values(), key=lambda r: r.get("username", "")):
             f.write(f"{r.get('username')}\t{link(r['file'])}\n")
-    print(f"пользователей {len(users)}: новых {created}, обновлено {updated}, ошибок {errors}")
-    return errors
+    print(f"пользователей {len(users)}: новых {stats['created']}, обновлено {stats['updated']}, "
+          f"ошибок {stats['errors']}, {int(time.time() - t0)} с")
+    return stats["errors"]
 
 def find_link(name):
     for r in load_state()["users"].values():
@@ -310,6 +354,7 @@ for k in ("panel_url", "panel_user", "panel_pass", "project", "api_key", "client
     if v: cfg[k] = v
 if os.environ.get("C_DROP_OAUTH"): cfg.pop("refresh_token", None)
 cfg.setdefault("user_agent", "v2rayNG/1.9.0"); cfg.setdefault("write_note", True)
+cfg.setdefault("workers", 6); cfg.setdefault("refresh_min", 30)
 json.dump(cfg, open(path, "w"), indent=1)
 EOF
 }
