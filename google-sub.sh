@@ -326,7 +326,11 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "sync"
     if cmd == "sync":
         lock = open(os.path.join(DIR, ".lock"), "w")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("  жду: уже идёт другая синхронизация (systemctl status pg-gdrive)", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
         sys.exit(1 if sync() else 0)
     elif cmd == "link" and len(sys.argv) > 2:
         print(find_link(sys.argv[2]))
@@ -493,6 +497,7 @@ EOF
   ok "таймер pg-gdrive.timer включён"
 
   step "Первая синхронизация"
+  systemctl stop pg-gdrive.service 2>/dev/null || true   # старая фоновая синхронизация не должна мешать
   pg-gdrive sync || warn "были ошибки — см. выше"
 
   n="$(wc -l < "$DIR/links.txt" 2>/dev/null || echo 0)"
