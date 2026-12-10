@@ -56,7 +56,7 @@ cat > "$DIR/sync.py" <<'PYEOF'
 import base64, binascii, fcntl, hashlib, json, os, re, ssl, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
-DIR = os.path.dirname(os.path.abspath(__file__))
+DIR = os.path.dirname(os.path.realpath(__file__))
 CFG_PATH, STATE_PATH, LINKS_PATH = (os.path.join(DIR, n) for n in ("config.json", "state.json", "links.txt"))
 DRIVE, UPLOAD = "https://www.googleapis.com/drive/v3", "https://www.googleapis.com/upload/drive/v3"
 NOTE_MARK = "GDrive: "
