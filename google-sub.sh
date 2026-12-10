@@ -17,7 +17,7 @@
 #   pg-gdrive link USER     — показать ссылку пользователя
 #   pg-gdrive links         — все ссылки
 set -Eeuo pipefail
-trap 'echo "  \033[31m✕\033[0m Ошибка (строка $LINENO): $BASH_COMMAND" >&2' ERR
+trap 'printf "  \033[31m✕\033[0m Ошибка (строка %s): %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 DIR=/opt/pg-gdrive
 CFG="$DIR/config.json"
@@ -358,7 +358,12 @@ main() {
   GCP_PROJECT="${GCP_PROJECT:-$(cfg_get project)}"
   if [ -z "$GCP_PROJECT" ]; then
     GCP_PROJECT="pg-sub-$(printf '%04x%04x' $RANDOM $RANDOM)"
-    gcloud projects create "$GCP_PROJECT" --name="PasarGuard subs" --quiet >/dev/null
+    if ! out="$(gcloud projects create "$GCP_PROJECT" --name="PasarGuard subs" --quiet 2>&1)"; then
+      if grep -q "Terms of Service" <<<"$out"; then
+        die "Google просит принять условия Cloud: откройте https://console.cloud.google.com под $ACCOUNT, примите условия и запустите скрипт снова"
+      fi
+      die "Не удалось создать проект: $(tail -3 <<<"$out")"
+    fi
     ok "создан проект $GCP_PROJECT"
   fi
   gcloud config set project "$GCP_PROJECT" --quiet >/dev/null 2>&1
