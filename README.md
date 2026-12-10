@@ -53,7 +53,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/k9032431-cmd/Fastly_Bot/main
 
 Скрипт сам: ставит gcloud → вход в Google (ссылка + код) → проект + Drive API + API-ключ (оплата не нужна) →
 служба `pg-gdrive`, которая каждые 5 минут кладёт подписку каждого пользователя в файл на вашем Google Drive.
-Ссылка пишется в «Заметку» пользователя в панели (`GDrive: …`) и в `/opt/pg-gdrive/links.txt`.
+Ссылка пишется в «Заметку» пользователя в панели (только ссылка) и в `/opt/pg-gdrive/links.txt`.
 
 - `pg-gdrive link USER` — ссылка пользователя · `pg-gdrive links` — все · `pg-gdrive sync` — сейчас
 - Логи: `journalctl -u pg-gdrive` · другой период: `SYNC_MIN=10 bash <(curl …)`

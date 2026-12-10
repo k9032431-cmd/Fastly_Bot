@@ -9,7 +9,7 @@
 #   2. создаёт проект Google Cloud (без оплаты), включает Drive API, делает API-ключ;
 #   3. ставит службу /opt/pg-gdrive: каждые N минут берёт подписку каждого пользователя
 #      из панели и кладёт её в файл на вашем Google Drive (доступ «всем по ссылке»);
-#   4. ссылку пишет в «Заметку» пользователя в панели (строка «GDrive: …»)
+#   4. ссылку пишет в «Заметку» пользователя в панели (только ссылка)
 #      и в /opt/pg-gdrive/links.txt.
 #
 # Повторный запуск = обновление (настройки сохраняются). Команды после установки:
@@ -198,10 +198,16 @@ def panel_users():
 
 def sub_content(user):
     """Подписка пользователя как текст: ссылки + заголовки в виде #комментариев (Happ, v2RayTun, Hiddify)."""
-    path = urllib.parse.urlparse(user["subscription_url"]).path
-    _, hdr, raw = http("GET", cfg["panel_url"].rstrip("/") + path, None,
-                       {"User-Agent": cfg.get("user_agent", "v2rayNG/1.9.0")}, INSECURE)
+    path = urllib.parse.urlparse(user["subscription_url"]).path.rstrip("/")
+    base = cfg["panel_url"].rstrip("/") + path
+    ua = {"User-Agent": cfg.get("user_agent", "v2rayNG/1.9.0"), "Accept": "*/*"}
+    try:  # /links — всегда список конфигов, без HTML-страницы подписки
+        _, hdr, raw = http("GET", base + "/" + cfg.get("sub_format", "links"), None, ua, INSECURE)
+    except urllib.error.HTTPError:
+        _, hdr, raw = http("GET", base, None, ua, INSECURE)
     text = raw.decode("utf-8", "replace").strip()
+    if text.lstrip().lower().startswith(("<!doctype", "<html")):
+        raise RuntimeError("панель вернула HTML-страницу вместо конфигов — файл не обновлён")
     if not re.search(r"^[a-z0-9]+://", text, re.M):  # похоже на base64 — раскодируем
         try:
             text = base64.b64decode(text + "=" * (-len(text) % 4)).decode("utf-8").strip()
@@ -211,19 +217,23 @@ def sub_content(user):
     head = [f"#{k}: {hdr[k]}" for k in ("profile-title", "profile-update-interval", "subscription-userinfo",
                                         "support-url", "announce", "profile-web-page-url") if hdr.get(k)]
     links = [l for l in text.splitlines() if l and not l.startswith("#")]
+    if not any("://" in l for l in links):
+        raise RuntimeError("в подписке нет конфигов — файл не обновлён")
     # хэш только по конфигам: трафик в заголовке меняется постоянно, его обновляем раз в refresh_min
     key = hashlib.sha256("\n".join(links).encode()).hexdigest()
     return ("\n".join(head + links) + "\n").encode(), key
 
+def _ours(line):
+    return line.startswith(NOTE_MARK) or line.startswith("https://www.googleapis.com/drive/v3/files/")
+
 def set_note(user, url):
-    note = user.get("note") or ""
-    if url in note:
-        return
-    lines = [l for l in note.splitlines() if not l.startswith(NOTE_MARK)]
-    new = "\n".join(lines + [NOTE_MARK + url]).strip()
+    note = (user.get("note") or "").strip()
+    other = [l for l in note.splitlines() if l.strip() and not _ours(l)]
+    new = "\n".join(other + [url]) if other else url
     if len(new) > 500:
-        new = (NOTE_MARK + url)
-    p("PUT", f"/api/user/{urllib.parse.quote(user['username'])}", {"note": new})
+        new = url
+    if new != note:
+        p("PUT", f"/api/user/{urllib.parse.quote(user['username'])}", {"note": new})
 
 # ---------------------------------------------------------------- команды
 def sync():
@@ -505,7 +515,7 @@ EOF
   echo "  $(c '1;32' 'Готово.') Ссылок: $n. Пример:"
   head -3 "$DIR/links.txt" 2>/dev/null | sed 's/^/    /'
   echo
-  echo "  $(c 2 'Ссылка также в «Заметке» каждого пользователя в панели (строка GDrive: …).')"
+  echo "  $(c 2 'Ссылка также в «Заметке» каждого пользователя в панели (только ссылка).')"
   echo "  $(c 2 'pg-gdrive link USER · pg-gdrive links · pg-gdrive sync · journalctl -u pg-gdrive')"
 }
 
