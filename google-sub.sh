@@ -196,37 +196,72 @@ def panel_users():
         if off >= r["total"] or not r["users"]:
             return users
 
-def sub_candidates(sub_url):
-    """Куда стучаться за подпиской: сначала ровно туда, куда ходят клиенты, потом напрямую в панель."""
-    sub_url = sub_url.rstrip("/")
-    path = urllib.parse.urlparse(sub_url).path
-    out = []
-    if sub_url.startswith("http"):
-        out += [sub_url + "/" + cfg.get("sub_format", "links"), sub_url]
-    local = cfg["panel_url"].rstrip("/") + path
-    out += [local + "/" + cfg.get("sub_format", "links"), local]
-    return out
+def p_raw(path):
+    """GET в API панели с админским токеном, возвращает (код, заголовки, текст)."""
+    for attempt in (0, 1):
+        with _ptok_lock:
+            if not _ptok["v"]:
+                p("GET", "/api/admin")  # войдёт и сохранит токен
+            tok = _ptok["v"]
+        try:
+            code, hdr, raw = http("GET", cfg["panel_url"].rstrip("/") + path, None,
+                                  {"Authorization": "Bearer " + tok, "Accept": "*/*"}, INSECURE, timeout=30)
+            return code, hdr, raw.decode("utf-8", "replace").strip()
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt == 0:
+                with _ptok_lock:
+                    if _ptok["v"] == tok:
+                        _ptok["v"] = None
+                continue
+            return e.code, {}, e.read().decode("utf-8", "replace")[:200]
+        except Exception as e:
+            return "ERR", {}, str(e)
 
-def fetch_sub(sub_url, debug=False):
+def is_html(text):
+    return text.lstrip().lower().startswith(("<!doctype", "<html"))
+
+def fetch_sub(user, debug=False):
+    fmt = cfg.get("sub_format", "links")
+    # 1) админский API: конфиги пользователя без ссылки подписки и без HTML-страницы
+    path = f"/api/user/{user['id']}/subscription/{fmt}"
+    code, hdr, text = p_raw(path)
+    if debug:
+        print(f"{path}\n  → {code}, {'HTML' if is_html(text) else repr(text[:150])}")
+    if code == 200 and text and not is_html(text):
+        return hdr, text
+    last = f"{path} → {code}"
+    # 2) запасной путь: ссылка подписки, как у клиентов
+    sub_url = (user.get("subscription_url") or "").rstrip("/")
+    if not sub_url:
+        try:
+            sub_url = (p("GET", f"/api/user/{urllib.parse.quote(user['username'])}").get("subscription_url") or "").rstrip("/")
+        except RuntimeError:
+            pass
+    if debug:
+        print("subscription_url:", sub_url or "(пусто)")
+    urls = []
+    if sub_url.startswith("http"):
+        urls += [sub_url + "/" + fmt, sub_url]
+    if sub_url:
+        local = cfg["panel_url"].rstrip("/") + urllib.parse.urlparse(sub_url).path
+        urls += [local + "/" + fmt, local]
     headers = {"User-Agent": cfg.get("user_agent", "v2rayNG/1.9.0"), "Accept": "*/*"}
-    last = "нет ответа"
-    for url in sub_candidates(sub_url):
+    for url in urls:
         try:
             code, hdr, raw = http("GET", url, None, headers, INSECURE, timeout=30)
             text = raw.decode("utf-8", "replace").strip()
         except Exception as e:
             code, hdr, text = getattr(e, "code", "ERR"), {}, str(e)
-        html = text.lstrip().lower().startswith(("<!doctype", "<html"))
         if debug:
-            print(f"{url}\n  → {code}, {'HTML' if html else len(text)} {'' if html else repr(text[:120])}")
-        if code == 200 and text and not html:
+            print(f"{url}\n  → {code}, {'HTML' if is_html(text) else repr(text[:150])}")
+        if code == 200 and text and not is_html(text):
             return hdr, text
-        last = f"{url} → {'HTML-страница' if html else code}"
+        last = f"{url} → {'HTML-страница' if is_html(text) else code}"
     raise RuntimeError(f"не удалось получить конфиги ({last}) — файл не обновлён")
 
 def sub_content(user):
     """Подписка пользователя как текст: ссылки + заголовки в виде #комментариев (Happ, v2RayTun, Hiddify)."""
-    hdr, text = fetch_sub(user["subscription_url"])
+    hdr, text = fetch_sub(user)
     if not re.search(r"^[a-z0-9]+://", text, re.M):  # похоже на base64 — раскодируем
         try:
             text = base64.b64decode(text + "=" * (-len(text) % 4)).decode("utf-8").strip()
@@ -371,9 +406,8 @@ if __name__ == "__main__":
         u = [x for x in panel_users() if x["username"] == sys.argv[2]]
         if not u:
             sys.exit("нет такого пользователя")
-        print("subscription_url:", u[0]["subscription_url"])
         try:
-            fetch_sub(u[0]["subscription_url"], debug=True)
+            fetch_sub(u[0], debug=True)
         except RuntimeError as e:
             print(e)
     elif cmd == "check":
