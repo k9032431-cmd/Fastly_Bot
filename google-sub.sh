@@ -196,18 +196,37 @@ def panel_users():
         if off >= r["total"] or not r["users"]:
             return users
 
+def sub_candidates(sub_url):
+    """Куда стучаться за подпиской: сначала ровно туда, куда ходят клиенты, потом напрямую в панель."""
+    sub_url = sub_url.rstrip("/")
+    path = urllib.parse.urlparse(sub_url).path
+    out = []
+    if sub_url.startswith("http"):
+        out += [sub_url + "/" + cfg.get("sub_format", "links"), sub_url]
+    local = cfg["panel_url"].rstrip("/") + path
+    out += [local + "/" + cfg.get("sub_format", "links"), local]
+    return out
+
+def fetch_sub(sub_url, debug=False):
+    headers = {"User-Agent": cfg.get("user_agent", "v2rayNG/1.9.0"), "Accept": "*/*"}
+    last = "нет ответа"
+    for url in sub_candidates(sub_url):
+        try:
+            code, hdr, raw = http("GET", url, None, headers, INSECURE, timeout=30)
+            text = raw.decode("utf-8", "replace").strip()
+        except Exception as e:
+            code, hdr, text = getattr(e, "code", "ERR"), {}, str(e)
+        html = text.lstrip().lower().startswith(("<!doctype", "<html"))
+        if debug:
+            print(f"{url}\n  → {code}, {'HTML' if html else len(text)} {'' if html else repr(text[:120])}")
+        if code == 200 and text and not html:
+            return hdr, text
+        last = f"{url} → {'HTML-страница' if html else code}"
+    raise RuntimeError(f"не удалось получить конфиги ({last}) — файл не обновлён")
+
 def sub_content(user):
     """Подписка пользователя как текст: ссылки + заголовки в виде #комментариев (Happ, v2RayTun, Hiddify)."""
-    path = urllib.parse.urlparse(user["subscription_url"]).path.rstrip("/")
-    base = cfg["panel_url"].rstrip("/") + path
-    ua = {"User-Agent": cfg.get("user_agent", "v2rayNG/1.9.0"), "Accept": "*/*"}
-    try:  # /links — всегда список конфигов, без HTML-страницы подписки
-        _, hdr, raw = http("GET", base + "/" + cfg.get("sub_format", "links"), None, ua, INSECURE)
-    except urllib.error.HTTPError:
-        _, hdr, raw = http("GET", base, None, ua, INSECURE)
-    text = raw.decode("utf-8", "replace").strip()
-    if text.lstrip().lower().startswith(("<!doctype", "<html")):
-        raise RuntimeError("панель вернула HTML-страницу вместо конфигов — файл не обновлён")
+    hdr, text = fetch_sub(user["subscription_url"])
     if not re.search(r"^[a-z0-9]+://", text, re.M):  # похоже на base64 — раскодируем
         try:
             text = base64.b64decode(text + "=" * (-len(text) % 4)).decode("utf-8").strip()
@@ -348,10 +367,19 @@ if __name__ == "__main__":
         print(open(LINKS_PATH).read() if os.path.exists(LINKS_PATH) else "пусто — запустите pg-gdrive sync", end="")
     elif cmd == "oauth":
         oauth()
+    elif cmd == "debug" and len(sys.argv) > 2:
+        u = [x for x in panel_users() if x["username"] == sys.argv[2]]
+        if not u:
+            sys.exit("нет такого пользователя")
+        print("subscription_url:", u[0]["subscription_url"])
+        try:
+            fetch_sub(u[0]["subscription_url"], debug=True)
+        except RuntimeError as e:
+            print(e)
     elif cmd == "check":
         check()
     else:
-        print("pg-gdrive sync | link USER | links | check | oauth")
+        print("pg-gdrive sync | link USER | links | debug USER | check | oauth")
 PYEOF
 chmod 700 "$DIR/sync.py"
 }
