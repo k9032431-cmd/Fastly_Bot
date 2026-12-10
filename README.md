@@ -42,6 +42,21 @@ curl -fsSL https://raw.githubusercontent.com/k9032431-cmd/Fastly_Bot/main/instal
 - Бот работает от отдельного системного пользователя `fastlybot`.
 - Работает только в личных сообщениях; группы игнорируются.
 
+## PasarGuard · Google CDN (googleapis)
+
+Отдельный скрипт для сервера с панелью PasarGuard. В подписках появится конфиг через Google Cloud Run:
+`vless://…@www.googleapis.com:443?type=ws&security=tls&sni=www.googleapis.com&host=xxx.run.app&path=/…`
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/k9032431-cmd/Fastly_Bot/main/google-cdn.sh)
+```
+
+Скрипт сам: ставит gcloud → вход в Google (ссылка + код) → проект и Cloud Run →
+инбаунд `GOOGLE-WS` (VLESS+WS, порт 20880) в ядре и группах → прокси в Cloud Run → хост в панели.
+Нужен Google-аккаунт с подключённой оплатой (карта; Cloud Run имеет бесплатный лимит).
+Повторный запуск ничего не дублирует. Параметры можно задать заранее:
+`FRONT=www.google.com GCP_REGION=europe-west3 WS_PORT=2096 bash <(curl …)`.
+
 ## Локальный запуск
 
 ```bash
